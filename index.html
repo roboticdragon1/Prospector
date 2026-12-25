@@ -178,11 +178,11 @@
   <div id="blmWarn" role="status"><span id="blmWarnTxt"></span><button id="blmWarnX" title="Dismiss" aria-label="Dismiss">×</button></div>
 </div>
 
-<!-- Search: roads, places, trails, POIs, mines & claims -->
+<!-- Search: roads, places, trails, POIs, mines & claims, GPS coordinates -->
 <div id="searchWrap">
   <div id="searchBox">
     <button id="searchBack" class="ico" title="Close search">←</button>
-    <input id="searchInput" type="text" placeholder="Search roads, trails, places, mines…"
+    <input id="searchInput" type="text" placeholder="Search places, trails, mines, GPS coords…"
       autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
     <div id="searchSpin"></div>
     <button id="searchClear" title="Clear search">×</button>
@@ -1262,16 +1262,16 @@ map.on('click',e=>{
   identifyAt(e.latlng);                         // otherwise identify land owner + geology here
 });
 
-/* ---- Search: roads, places, trails, POIs, mines & claims ---- */
-// Free-text search across several sources. The local layers (claims/plans/mines) match
-// instantly and work offline; OSM Nominatim (roads/places/POIs) and Overpass (named trails &
+/* ---- Search: roads, places, trails, POIs, mines & claims, GPS coordinates ---- */
+// Free-text search across several sources. GPS coordinates and the local layers
+// (claims/plans/mines) match instantly and work offline; OSM Nominatim (roads/places/POIs) and Overpass (named trails &
 // tracks) stream in as they return. Nominatim's usage policy asks for ≤1 req/sec and an
 // identifiable referer, so input is debounced and the search is biased to the current view.
 const searchWrap=$('#searchWrap'), searchInput=$('#searchInput'), searchResultsEl=$('#searchResults');
 const searchResultLayer=L.layerGroup().addTo(map);
 const searchIcon=L.divIcon({className:'',iconSize:[30,30],iconAnchor:[15,28],
   html:'<div style="font-size:26px;line-height:1;filter:drop-shadow(0 1px 2px rgba(0,0,0,.7))">📌</div>'});
-const SRES_EMOJI={ road:'🛣️', place:'🏘️', poi:'⭐', peak:'⛰️', trail:'🥾', track:'🚙', mine:'⛏️', claim:'🟧', op:'🟥' };
+const SRES_EMOJI={ road:'🛣️', place:'🏘️', poi:'⭐', peak:'⛰️', trail:'🥾', track:'🚙', mine:'⛏️', claim:'🟧', op:'🟥', coord:'🧭', hint:'🧭' };
 
 // The search is a top overlay opened from the 🔍 button in the right-hand stack, so it never
 // fights the status banner for space. Opening focuses the field; the ← / clear / map-tap close it.
@@ -1279,6 +1279,116 @@ function openSearch(){ searchWrap.classList.add('show'); setTimeout(()=>searchIn
 function closeSearch(){ searchWrap.classList.remove('show'); clearSearch(); }
 $('#btnSearch').onclick=()=>{ searchWrap.classList.contains('show')? closeSearch():openSearch(); };
 $('#searchBack').onclick=closeSearch;
+
+// GPS coordinates — typed or pasted in any common GPS format. Parsed locally (instant, works
+// offline), shown as a result that jumps to the exact spot, and never sent to the name lookups.
+//   Decimal degrees    39.5296, -119.8138 · 39.5296 N 119.8138 W · N39.5296 W119.8138
+//   Degrees + minutes  N39 31.776 W119 48.828 · 39°31.776'N 119°48.828'W   (Garmin default)
+//   Deg / min / sec    39°31'46.6"N 119°48'49.7"W · 39 31 46.6 -119 48 49.7
+//   UTM                11S 258156 4379331 · 11 S 0258156 4379331 · 11T 512345E 4456789N
+// Latitude comes first unless N/S/E/W letters say otherwise, or the first value can only be a
+// longitude (|v| > 90). The UTM letter is the latitude band GPS units show (C–M south, N–X
+// north); no letter means northern hemisphere. WGS84 throughout — within ~1 m of NAD83 here.
+function parseCoords(q){ return parseUtm(q) || parseLatLng(q); }
+
+function parseLatLng(q){
+  const s=String(q).toUpperCase()
+    .replace(/[′’‘`´]/g,"'").replace(/[″”“]|''/g,'"').replace(/[º˚]/g,'°')
+    .replace(/\b(LATITUDE|LONGITUDE|LAT|LONG|LON|LNG)\b\s*[:=]?/g,' ')
+    .replace(/[()[\]]/g,' ').trim();
+  // Tokens: a hemisphere letter, a (signed) number with an optional °/'/" mark, or a separator.
+  // Anything else (other words) means this isn't a coordinate.
+  const re=/\s*(?:([NSEW])|([-+])?\s*(\d+(?:\.\d+)?)\s*([°'"])?|([,;\/]))/y;
+  const comps=[]; let cur=null;
+  const fresh=()=>{ cur={nums:[],units:[],hemi:null,neg:false,signed:false}; };
+  const close=()=>{ if(cur) comps.push(cur); cur=null; };
+  while(re.lastIndex<s.length){
+    const m=re.exec(s); if(!m) return null;
+    if(m[1]){
+      if(cur&&cur.nums.length&&!cur.hemi){ cur.hemi=m[1]; close(); }  // suffix: 39.5 N
+      else { close(); fresh(); cur.hemi=m[1]; }                        // prefix: N 39.5
+    } else if(m[5]){ close(); }
+    else {
+      if(cur&&cur.nums.length&&(m[2]||m[4]==='°')) close();          // a sign or ° starts the next value
+      if(!cur) fresh();
+      if(m[2]){ if(cur.nums.length) return null; cur.signed=true; cur.neg=m[2]==='-'; }
+      cur.nums.push(+m[3]); cur.units.push(m[4]||'');
+    }
+  }
+  close();
+  // Bare numbers with nothing between them ("39.5296 -119.8138" is already split by its sign;
+  // "39 31 46.6 119 48 49.7" isn't): split evenly into lat and long halves.
+  if(comps.length===1&&!comps[0].hemi&&[2,4,6].includes(comps[0].nums.length)){
+    const c=comps[0], h=c.nums.length/2;
+    comps.splice(0,1,
+      {nums:c.nums.slice(0,h),units:c.units.slice(0,h),hemi:null,neg:c.neg,signed:c.signed},
+      {nums:c.nums.slice(h),units:c.units.slice(h),hemi:null,neg:false,signed:false});
+  }
+  if(comps.length!==2) return null;
+  const val=c=>{
+    const n=c.nums; if(!n.length||n.length>3) return null;
+    for(let k=0;k<n.length;k++) if(c.units[k]&&c.units[k]!=='°\'"'[k]) return null;  // marks in order
+    if(n.length>1&&!Number.isInteger(n[0])) return null;   // only the last part may have decimals
+    if(n.length>2&&!Number.isInteger(n[1])) return null;
+    if(n[1]>=60||n[2]>=60) return null;
+    if(c.hemi&&c.neg) return null;                          // "-39 S": sign and letter both given
+    const v=n[0]+(n[1]||0)/60+(n[2]||0)/3600;
+    return (c.neg||c.hemi==='S'||c.hemi==='W')? -v : v;
+  };
+  let [a,b]=comps;
+  const isLat=c=>c.hemi==='N'||c.hemi==='S', isLng=c=>c.hemi==='E'||c.hemi==='W';
+  if((isLat(a)&&isLat(b))||(isLng(a)&&isLng(b))) return null;
+  if(isLng(a)||isLat(b)) [a,b]=[b,a];
+  let lat=val(a), lng=val(b);
+  if(lat==null||lng==null) return null;
+  if(!a.hemi&&!b.hemi&&Math.abs(lat)>90&&Math.abs(lng)<=90){ [lat,lng]=[lng,lat]; [a,b]=[b,a]; } // "-119.8, 39.5"
+  if(Math.abs(lat)>90||Math.abs(lng)>180) return null;
+  // A longitude typed as a bare positive number almost always means west in the US.
+  return { lat, lng, bareLng: !b.hemi&&!b.signed&&lng>0 };
+}
+
+function parseUtm(q){
+  const m=String(q).toUpperCase().trim().replace(/^ZONE\s*/,'')
+    .match(/^(\d{1,2})\s*([C-HJ-NP-X])?[\s,]+(\d{6,7}(?:\.\d+)?)(?:\s*M?E)?[\s,]+(\d{5,8}(?:\.\d+)?)(?:\s*M?N)?$/);
+  if(!m) return null;
+  const zone=+m[1], band=m[2]||'', E=+m[3], N=+m[4];
+  if(zone<1||zone>60||E<100000||E>900000||N>10000000) return null;
+  const ll=utmToLatLng(zone,E,N,band&&band<'N');
+  return { lat:ll.lat, lng:ll.lng, utm:zone+band+' '+Math.round(E)+'E '+Math.round(N)+'N' };
+}
+// Inverse transverse Mercator on the WGS84 ellipsoid (Snyder, USGS PP 1395) — sub-metre in-zone.
+function utmToLatLng(zone,E,N,south){
+  const a=6378137, f=1/298.257223563, k0=0.9996, e2=f*(2-f), ep2=e2/(1-e2);
+  const x=E-500000, y=south? N-10000000 : N;
+  const mu=y/k0/(a*(1-e2/4-3*e2*e2/64-5*e2*e2*e2/256));
+  const e1=(1-Math.sqrt(1-e2))/(1+Math.sqrt(1-e2));
+  const p=mu+(3*e1/2-27*e1**3/32)*Math.sin(2*mu)+(21*e1**2/16-55*e1**4/32)*Math.sin(4*mu)
+          +(151*e1**3/96)*Math.sin(6*mu)+(1097*e1**4/512)*Math.sin(8*mu);
+  const sp=Math.sin(p), cp=Math.cos(p), tp=Math.tan(p);
+  const N1=a/Math.sqrt(1-e2*sp*sp), R1=a*(1-e2)/Math.pow(1-e2*sp*sp,1.5);
+  const T=tp*tp, C=ep2*cp*cp, D=x/(N1*k0);
+  const lat=p-(N1*tp/R1)*(D**2/2-(5+3*T+10*C-4*C*C-9*ep2)*D**4/24
+          +(61+90*T+298*C+45*T*T-252*ep2-3*C*C)*D**6/720);
+  const dl=(D-(1+2*T+C)*D**3/6+(5-2*C+28*T-3*C*C+8*ep2+24*T*T)*D**5/120)/cp;
+  return { lat:lat*180/Math.PI, lng:(zone-1)*6-177+dl*180/Math.PI };
+}
+
+function fmtDms(v,pos,neg){
+  const t=Math.round(Math.abs(v)*36000);               // tenths of a second, so 59.95″ can't print as 60.0
+  const d=Math.floor(t/36000), m=Math.floor(t/600)%60, s=(t%600)/10;
+  return d+'°'+m+'′'+s.toFixed(1)+'″'+(v<0?neg:pos);
+}
+function coordResult(lat,lng,note){
+  return { kind:'coord', label:lat.toFixed(5)+', '+lng.toFixed(5),
+    sub:note+' · '+fmtDms(lat,'N','S')+' '+fmtDms(lng,'E','W'), lat, lng };
+}
+function searchCoords(q){
+  const c=parseCoords(q); if(!c) return null;
+  if(c.utm) return [coordResult(c.lat,c.lng,'UTM '+c.utm)];
+  if(c.bareLng) return [coordResult(c.lat,-c.lng,'Assumed W longitude'),
+                        coordResult(c.lat,c.lng,'As typed (E longitude)')];
+  return [coordResult(c.lat,c.lng,'GPS coordinate')];
+}
 
 // Local layers — matches by name, instant and offline. eachLayer still works when a layer
 // is toggled off the map (the data stays on the L.geoJSON object).
@@ -1346,11 +1456,11 @@ async function searchTrails(q, bounds){
 
 let searchSeq=0, searchT=null, searchResults=[];
 function setBusy(on){ searchWrap.classList.toggle('busy',on); }
-function renderResults(list){
+function renderResults(list, emptyMsg){
   searchResults=list;
   if(!list.length){
-    const msg = searchWrap.classList.contains('busy') ? 'Searching…'
-      : 'No matches'+(navigator.onLine?'':' (offline — saved layers only)');
+    const msg = emptyMsg || (searchWrap.classList.contains('busy') ? 'Searching…'
+      : 'No matches'+(navigator.onLine?'':' (offline — saved layers only)'));
     searchResultsEl.innerHTML='<div class="sres empty">'+msg+'</div>';
     searchWrap.classList.add('open'); return;
   }
@@ -1365,12 +1475,18 @@ searchResultsEl.addEventListener('click',e=>{
   selectResult(searchResults[+row.dataset.i]);
 });
 
+// A query whose only letters are lone N/S/E/W is a coordinate still being typed ("N39 31.7 W1"),
+// not a name: keep it off the rate-limited Nominatim/Overpass and show the accepted formats.
+const COORD_HINT='Coordinates: 39.5296, -119.8138 · N39 31.776 W119 48.828 · 39°31\'46.6"N 119°48\'49.7"W · 11S 258156 4379331';
+const isNameQuery=q=> /[A-DF-MO-RT-VX-Z]|[A-Z]{2}/i.test(q);
+
 function runSearch(q){
   const seq=++searchSeq, bounds=map.getBounds();
-  if(navigator.onLine) setBusy(true);
+  const named=isNameQuery(q), online=navigator.onLine&&named;
+  setBusy(online);
   let acc=searchLocal(q);
-  renderResults(acc);                  // local hits show immediately
-  if(!navigator.onLine) return;
+  renderResults(acc, named? null : COORD_HINT);   // local hits show immediately
+  if(!online) return;
   let pending=2;
   const done=()=>{ if(--pending<=0 && seq===searchSeq) setBusy(false); };
   const add=arr=>{ if(seq!==searchSeq) return; acc=acc.concat(arr); renderResults(acc); }; // stream sources in
@@ -1384,6 +1500,10 @@ searchInput.addEventListener('input',()=>{
   // Bump the sequence so any in-flight request from a previous keystroke can't re-render
   // results after the box has been emptied or shortened below the search threshold.
   if(q.length<2){ searchSeq++; searchWrap.classList.remove('open'); setBusy(false); searchResults=[]; return; }
+  // Coordinates resolve locally, so they show at once (no debounce, no network) — which also
+  // means a paste followed straight away by Enter jumps to the coordinate, not a stale result.
+  const coords=searchCoords(q);
+  if(coords){ searchSeq++; setBusy(false); renderResults(coords); return; }
   searchT=setTimeout(()=>runSearch(q),350);
 });
 searchInput.addEventListener('keydown',e=>{
