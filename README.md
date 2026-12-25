@@ -4,6 +4,7 @@ A field web app that shows whether the ground under your GPS is **open**, **clai
 
 ## Using it in the field
 - **🔍 Search** — tap the magnifying glass in the right-side button stack to find roads, towns, trails, peaks, and other places, plus mine sites and claims by name. Local layers (claims, operations, mine sites) match instantly and work offline; roads/places/POIs (OpenStreetMap Nominatim) and named trails/tracks (Overpass) need a connection and are biased to the area on screen. Tap a result to jump there — trails highlight their full path.
+  - **GPS coordinates** — type or paste a coordinate to drop a 📌 on that exact spot (works offline). Accepted: decimal degrees (`39.5296, -119.8138` or `39.5296 N 119.8138 W`), degrees + decimal minutes as Garmin units show them (`N39 31.776 W119 48.828`), degrees/minutes/seconds (`39°31'46.6"N 119°48'49.7"W`), and UTM (`11S 258156 4379331`). Latitude comes first unless N/S/E/W letters say otherwise. If you leave the minus sign off the longitude, the top result assumes west (the US) and the literal reading is offered second.
 - **Crosshair (◎)** — start/stop GPS. The top banner turns green (open), amber (active claim), or red (active operation) based on the claim polygons loaded for your area. **Tap the banner** to verify the exact spot at the BLM.
 - **⟳ Claims** — refresh claims for the area on screen. Claims auto-load when you pan while zoomed in and online.
 - **📍** — drop-pin mode: tap the map to log a note + photos.
