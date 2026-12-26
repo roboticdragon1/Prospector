@@ -46,13 +46,25 @@
   #status.op{background:linear-gradient(180deg,rgba(64,26,22,.97),rgba(26,29,26,.85));border-color:#7e3128}
   #status.op .dot{background:var(--red);box-shadow:0 0 0 4px rgba(210,59,46,.22)}
   #status .right{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--muted);text-align:right;line-height:1.3}
-  /* BLM load-failure notice: hangs just below the status header (tracks its height via top:100%). */
-  #blmWarn{position:absolute;top:100%;left:0;right:0;display:none;align-items:center;gap:8px;
+  /* Notices that hang just below the status header (tracking its height via top:100%): the BLM
+     load-failure banner (full width) and, under it, the mineral-filter chip. The wrapper lets taps
+     through to the map; only the notices themselves catch them. */
+  #statusDrop{position:absolute;top:100%;left:0;right:0;display:flex;flex-direction:column;align-items:center;pointer-events:none}
+  #statusDrop > *{pointer-events:auto}
+  #blmWarn{align-self:stretch;display:none;align-items:center;gap:8px;
     padding:6px 8px 6px 14px;background:#f8d7d3;color:#6b1a12;border-bottom:1px solid #e3a59d;
     font-size:12px;line-height:1.3;font-weight:600}
   #blmWarn.show{display:flex}
   #blmWarn span{flex:1;min-width:0}
   #blmWarn button{flex:none;background:none;border:none;color:inherit;font-size:18px;line-height:1;padding:2px 6px;cursor:pointer}
+  #mineFilt{display:none;align-items:center;gap:8px;margin-top:8px;max-width:calc(100% - 120px);
+    padding:4px 4px 4px 12px;border-radius:20px;background:var(--surface);border:1px solid var(--tan);
+    box-shadow:0 4px 14px rgba(0,0,0,.45);font-size:12px;font-weight:600;color:var(--text)}
+  #mineFilt.show{display:flex}
+  #mineFiltLbl{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #mineFiltN{flex:none;font-family:var(--mono);font-size:11px;font-weight:400;color:var(--muted)}
+  #mineFilt button{flex:none;background:var(--surface2);border:none;color:var(--text);font-size:16px;line-height:1;
+    width:24px;height:24px;border-radius:50%;cursor:pointer}
 
   /* ── Controls ───────────────────────────────────────────── */
   .stack{position:absolute;right:12px;bottom:calc(env(safe-area-inset-bottom) + 96px);z-index:1000;display:flex;flex-direction:column;gap:10px}
@@ -175,7 +187,10 @@
     <div class="sub" id="ssub">Tap the crosshair to start locating</div>
   </div>
   <div class="right" id="sright"></div>
-  <div id="blmWarn" role="status"><span id="blmWarnTxt"></span><button id="blmWarnX" title="Dismiss" aria-label="Dismiss">×</button></div>
+  <div id="statusDrop">
+    <div id="blmWarn" role="status"><span id="blmWarnTxt"></span><button id="blmWarnX" title="Dismiss" aria-label="Dismiss">×</button></div>
+    <div id="mineFilt" role="status"><span aria-hidden="true">🔦</span><span id="mineFiltLbl"></span><span id="mineFiltN"></span><button id="mineFiltX" title="Show all mine sites" aria-label="Clear mineral filter">×</button></div>
+  </div>
 </div>
 
 <!-- Search: roads, places, trails, POIs, mines & claims, GPS coordinates -->
@@ -257,6 +272,7 @@
         <div class="li"><span class="sw" style="background:#3d8fd1;border-radius:50%"></span> Historic / non-producing site</div>
         <div class="li"><span class="sw" style="background:#e8821e;border-radius:50%"></span> Active / producing</div>
       </div>
+      <p style="margin-top:8px"><b style="color:var(--tan)">Find a mineral:</b> search a mineral or commodity (beryl, gold, galena, turquoise…) and pick <b>🔦 Highlight mines with…</b> to grey out the sites that don't list it. USGS records the <i>commodities</i> a site was worked or reported for, not every mineral found there — so a grey dot doesn't prove the mineral is absent, and minerals without their own code (beryl → Beryllium + Emerald) are matched through their commodity.</p>
       <p style="margin-top:8px">Tap a dot for the minerals on record and a link to the full USGS report. <b style="color:var(--tan)">Heads up:</b> “historic” means <i>not currently producing</i> — it does <b>not</b> mean the ground is open to the public. Old mine sites can still sit on private land, patented claims, or under an active claim square. Check land ownership and active claims before visiting.</p>
     </div>
 
@@ -380,13 +396,57 @@ const ENDPOINTS = {
 };
 const CLAIM_FIELDS='CSE_NAME,CSE_DISP,CSE_NR,RCRD_ACRS,CSE_TYPE_NR,BLM_PROD,Created,QLTY,SF_ID';
 const MINE_FIELDS='SITE_NAME,DEV_STAT,CODE_LIST,URL';
-// MRDS commodity codes → readable names (common metallic/industrial; unknown codes pass through).
-const COMMODITY={AU:'Gold',AG:'Silver',CU:'Copper',PB:'Lead',ZN:'Zinc',FE:'Iron',MO:'Molybdenum',
-  W:'Tungsten',U:'Uranium',SN:'Tin',HG:'Mercury',SB:'Antimony',AS:'Arsenic',MN:'Manganese',
-  CR:'Chromium',NI:'Nickel',CO:'Cobalt',PT:'Platinum',PD:'Palladium',TI:'Titanium',V:'Vanadium',
-  BE:'Beryllium',LI:'Lithium',REE:'Rare earths',F:'Fluorspar',BA:'Barite',P:'Phosphate',S:'Sulfur',
-  GEM:'Gemstone',CLAY:'Clay',GYP:'Gypsum',DIA:'Diamond',COAL:'Coal',AL:'Aluminum',BI:'Bismuth',
-  CD:'Cadmium',NB:'Niobium',TA:'Tantalum',TE:'Tellurium',ZR:'Zirconium',TH:'Thorium'};
+// MRDS commodity codes (CODE_LIST) → readable names. Base codes are element symbols or USGS
+// abbreviations; "_X" codes are subtypes (CLY_K kaolin, GEM_E emerald, AG_R refinery silver…).
+// A subtype not listed takes its nearest listed parent's name (AG_R → Silver, STN_C_L → Crushed
+// stone); a wholly unknown code passes through as-is. Covers every code in the service (Dec 2026).
+const COMMODITY={
+  AU:'Gold',AG:'Silver',CU:'Copper',PB:'Lead',ZN:'Zinc',FE:'Iron',MO:'Molybdenum',W:'Tungsten',
+  U:'Uranium',SN:'Tin',HG:'Mercury',SB:'Antimony',AS:'Arsenic',MN:'Manganese',CR:'Chromium',
+  NI:'Nickel',CO:'Cobalt',TI:'Titanium',V:'Vanadium',BE:'Beryllium',LI:'Lithium',AL:'Aluminum',
+  BI:'Bismuth',CD:'Cadmium',NB:'Niobium',TA:'Tantalum',TE:'Tellurium',ZR:'Zirconium',TH:'Thorium',
+  B:'Boron',BA:'Barite',BR:'Bromine',CA:'Calcium',CL:'Chlorine',CS:'Cesium',F:'Fluorite',
+  GA:'Gallium',GE:'Germanium',HF:'Hafnium',I:'Iodine',IN:'Indium',K:'Potassium',MG:'Magnesium',
+  N:'Nitrogen',NA:'Sodium',P:'Phosphate',RA:'Radium',RB:'Rubidium',RE:'Rhenium',S:'Sulfur',
+  SC:'Scandium',SE:'Selenium',SR:'Strontium',TL:'Thallium',HE:'Helium',
+  PGE:'Platinum-group metals',PGE_PT:'Platinum',PGE_PD:'Palladium',PGE_IR:'Iridium',
+  PGE_OS:'Osmium',PGE_RH:'Rhodium',PGE_RU:'Ruthenium',REE:'Rare earths',REE_CE:'Cerium',REE_Y:'Yttrium',
+  GEM:'Gemstones',GEM_D:'Diamond',GEM_E:'Emerald',GEM_J:'Jade',GEM_R:'Ruby',GEM_SA:'Sapphire',
+  GEM_SP:'Semiprecious gems',ABR:'Abrasives',ABR_C:'Corundum',ABR_E:'Emery',ABR_G:'Garnet',
+  QTZ:'Quartz',FLD:'Feldspar',MIC:'Mica',GRF:'Graphite',ASB:'Asbestos',KYN:'Kyanite',
+  AND:'Andalusite',STA:'Staurolite',OLV:'Olivine',WOL:'Wollastonite',ZEO:'Zeolites',
+  VRM:'Vermiculite',TLC:'Talc / soapstone',PPY:'Pyrophyllite',PYR:'Pyrite',GYP:'Gypsum',
+  GYP_A:'Anhydrite',DIT:'Diatomite',PER:'Perlite',PUM:'Pumice',VOL:'Volcanic materials',
+  CLY:'Clay',CLY_BC:'Ball clay',CLY_BK:'Brick clay',CLY_BN:'Bentonite',CLY_FE:"Fuller's earth",
+  CLY_FR:'Fire clay',CLY_H:'Halloysite',CLY_K:'Kaolin',
+  STN:'Stone',STN_C:'Crushed stone',STN_D:'Dimension stone',STN_F:'Flagstone',GRT:'Granite',
+  MBL:'Marble',SLA:'Slate',LST:'Limestone',DOL:'Dolomite',TRA:'Trap rock',SIL:'Silica',
+  SIL_T:'Tripoli',SDG:'Sand & gravel',SD:'Sand',LWA:'Lightweight aggregate',CEM:'Cement rock',
+  MPG:'Mineral pigments',NA_H:'Salt (halite)',NA_S:'Sodium sulfate',NA_SC:'Soda ash (trona)',
+  K_P:'Potash',TI_I:'Ilmenite',TI_R:'Rutile',SUL:'Sulfur',
+  COA:'Coal',COA_A:'Anthracite',COA_B:'Bituminous coal',COA_L:'Lignite',COA_S:'Subbituminous coal',
+  PEA:'Peat',OIL:'Petroleum',OIL_SA:'Oil sands',OIL_SH:'Oil shale',GAS:'Natural gas',
+  CO2:'Carbon dioxide',GEO:'Geothermal',H2O:'Water'};
+// Minerals people search for → the MRDS commodity codes that record them. The compact MRDS
+// service lists *commodities*, not ore minerals, so a beryl pegmatite is on file as Beryllium
+// (BE) or, for gem beryl, Emerald (GEM_E). Only clear-cut mappings belong here; the filter's
+// label always names the commodities it lights up, so the user can see what was matched.
+const MINERAL_ALIAS={
+  beryl:['BE','GEM_E'], aquamarine:['BE','GEM_E'], morganite:['BE','GEM_E'], heliodor:['BE','GEM_E'],
+  galena:['PB'], sphalerite:['ZN'], cinnabar:['HG'], stibnite:['SB'], molybdenite:['MO'],
+  cassiterite:['SN'], scheelite:['W'], wolframite:['W'], chromite:['CR'], argentite:['AG'],
+  acanthite:['AG'], electrum:['AU','AG'], chalcopyrite:['CU'], bornite:['CU'], chalcocite:['CU'],
+  malachite:['CU'], azurite:['CU'], chrysocolla:['CU'], cuprite:['CU'], hematite:['FE'],
+  magnetite:['FE'], limonite:['FE'], goethite:['FE'], pyrolusite:['MN'], rhodochrosite:['MN'],
+  psilomelane:['MN'], uraninite:['U'], pitchblende:['U'], carnotite:['U'], autunite:['U'],
+  spodumene:['LI'], lepidolite:['LI'], petalite:['LI'], amblygonite:['LI'], columbite:['NB','TA'],
+  coltan:['NB','TA'], tantalite:['TA'], columbium:['NB'], pollucite:['CS'], monazite:['REE','TH'],
+  bastnaesite:['REE'], xenotime:['REE'], zircon:['ZR'], fluorspar:['F'], fluorine:['F'],
+  barium:['BA'], borax:['B'], colemanite:['B'], ulexite:['B'], celestite:['SR'], selenite:['GYP'],
+  alabaster:['GYP'], halite:['NA_H'], trona:['NA_SC'], soapstone:['TLC'], crystal:['QTZ'],
+  // Gem minerals with no code of their own → any gemstone site (the label says "Gemstones").
+  opal:['GEM'], turquoise:['GEM'], agate:['GEM'], jasper:['GEM'], chalcedony:['GEM'], topaz:['GEM'],
+  tourmaline:['GEM'], amethyst:['GEM'], peridot:['GEM']};
 const BASE = {
   topo:    { url:'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}', attr:'USGS The National Map', max:16 },
   streets: { url:'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', attr:'© OpenStreetMap contributors', max:19 },
@@ -614,29 +674,71 @@ const esc = s => String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&
 // "Producer" (or "Plant") = currently active/production. Everything else (Past Producer,
 // Prospect, Occurrence, Unknown) is historic / non-producing.
 function mineActive(dev){ const d=String(dev||'').trim().toLowerCase(); return d==='producer'||d==='plant'; }
-function commodities(codes){
-  if(!codes) return '';
-  return String(codes).trim().split(/\s+/).filter(Boolean).map(c=>COMMODITY[c.toUpperCase()]||c).join(', ');
+const mineCodes = codes => String(codes||'').trim().toUpperCase().split(/\s+/).filter(Boolean);
+// A code and its parents, most specific first: STN_C_L → [STN_C_L, STN_C, STN].
+function codeChain(c){ const parts=c.split('_'), out=[]; for(let k=parts.length;k>0;k--) out.push(parts.slice(0,k).join('_')); return out; }
+function commodityName(c){ for(const x of codeChain(c)) if(COMMODITY[x]) return COMMODITY[x]; return c; }
+// Readable, de-duplicated commodity names ("CU CU_O" is one "Copper").
+function commodities(codes){ return [...new Set(mineCodes(codes).map(commodityName))].join(', '); }
+
+// Mineral filter (set from search): sites recording any of the filter's commodities stay in
+// their status color and grow a little; everything else greys out. A filter code also covers
+// its subtypes (GEM lights GEM_E), but not the reverse (Emerald doesn't light every gem site).
+let mineFilter=null;   // { label, codes:[…], set:Set, aliases:[…] } | null
+const codeMatches = c => !!mineFilter && codeChain(c).some(x=>mineFilter.set.has(x));
+const mineMatches = p => !mineFilter || mineCodes(fld(p,'CODE_LIST')).some(codeMatches);
+const MINE_DIM='#7d838a';
+function mineStyle(f){
+  const fill=mineActive(f.properties&&f.properties.DEV_STAT)? MINE_ORANGE:MINE_BLUE;
+  if(!mineFilter) return { radius:6, weight:2, color:'#fff', opacity:1, fillColor:fill, fillOpacity:.95 };
+  return mineMatches(f.properties)
+    ? { radius:8, weight:2.5, color:'#fff', opacity:1, fillColor:fill, fillOpacity:1 }
+    : { radius:4, weight:1, color:'#fff', opacity:.35, fillColor:MINE_DIM, fillOpacity:.45 };
 }
-function mineMarker(f, latlng){
-  const active=mineActive(f.properties&&f.properties.DEV_STAT);
-  return L.circleMarker(latlng,{ pane:'minePane', radius:6, weight:2, color:'#fff',
-    fillColor: active? MINE_ORANGE:MINE_BLUE, fillOpacity:.95 });
-}
+function mineMarker(f, latlng){ return L.circleMarker(latlng,{ pane:'minePane', ...mineStyle(f) }); }
 function minePopup(f, layer){
-  const p=f.properties||{};
-  const name=fld(p,'SITE_NAME')||'Mine site';
-  const dev=fld(p,'DEV_STAT')||'Unknown';
-  const comm=commodities(fld(p,'CODE_LIST'));
-  const url=fld(p,'URL');
-  const active=mineActive(dev);
-  layer.bindPopup(
-    `<b>${esc(name)}</b>`+
-    `<br>Status: ${esc(dev)}`+
-    (comm? `<br>Minerals: ${esc(comm)}`:'')+
-    `<br><span style="color:${active?MINE_ORANGE:MINE_BLUE}">${active?'Active / producing':'Historic — not producing'}</span>`+
-    (url? `<br><a href="${esc(url)}" target="_blank" rel="noopener">USGS record ↗</a>`:'')
-  );
+  // Built on open (not bind) so the commodities matching the current filter come out bold.
+  layer.bindPopup(()=>{
+    const p=f.properties||{};
+    const name=fld(p,'SITE_NAME')||'Mine site';
+    const dev=fld(p,'DEV_STAT')||'Unknown';
+    const url=fld(p,'URL');
+    const active=mineActive(dev);
+    const seen=new Map();   // name → matches filter?
+    mineCodes(fld(p,'CODE_LIST')).forEach(c=>{ const n=commodityName(c); seen.set(n, seen.get(n)||codeMatches(c)); });
+    const comm=[...seen].map(([n,hit])=> hit? `<b>${esc(n)}</b>` : esc(n)).join(', ');
+    return `<b>${esc(name)}</b>`+
+      `<br>Status: ${esc(dev)}`+
+      (comm? `<br>Minerals: ${comm}`:'')+
+      `<br><span style="color:${active?MINE_ORANGE:MINE_BLUE}">${active?'Active / producing':'Historic — not producing'}</span>`+
+      (url? `<br><a href="${esc(url)}" target="_blank" rel="noopener">USGS record ↗</a>`:'');
+  });
+}
+// Every mine-data load goes through here so the filter styling, draw order, and chip stay current.
+function showMines(d){ mineLayer.clearLayers(); mineLayer.addData(d); applyMineFilter(); }
+function mineCounts(){
+  let n=0, total=0;
+  mineLayer.eachLayer(l=>{ total++; if(mineFilter && mineMatches(l.feature.properties)) n++; });
+  return { n, total };
+}
+function applyMineFilter(){
+  mineLayer.eachLayer(l=>{
+    l.setStyle(mineStyle(l.feature));   // CircleMarker.setStyle also applies the radius
+    if(mineFilter && mineMatches(l.feature.properties) && l._map) l.bringToFront();   // lit dots draw over grey ones
+  });
+  const chip=$('#mineFilt');
+  if(!mineFilter || !map.hasLayer(mineLayer)){ chip.classList.remove('show'); return; }
+  const {n,total}=mineCounts();
+  $('#mineFiltLbl').textContent=mineFilter.label;
+  $('#mineFiltN').textContent= total? `${n} of ${total}` : 'zoom in';
+  chip.title=`${n} of ${total} mine sites in view list ${mineFilter.label}. Tap × to show all sites.`;
+  chip.classList.add('show');
+}
+function setMineFilter(f){
+  mineFilter= f? { ...f, set:new Set(f.codes) } : null;
+  if(f && !map.hasLayer(mineLayer)){ const cb=$('#lyrMines'); cb.checked=true; cb.dispatchEvent(new Event('change')); }
+  applyMineFilter();
+  if(f){ const {n,total}=mineCounts(); if(total && !n) toast(`No sites with ${f.label} in this view — pan around to look nearby`, 3600); }
 }
 
 /* ---- Tap-to-identify: land owner + geology -------------- */
@@ -811,6 +913,9 @@ function setBlmWarn(msg){
   if(!blmWarnDismissed) w.classList.add('show');
 }
 $('#blmWarnX').onclick=()=>{ blmWarnDismissed=true; $('#blmWarn').classList.remove('show'); };
+// The chip sits inside the status banner, whose tap opens the BLM verify sheet — keep its taps to itself.
+$('#mineFilt').addEventListener('click',e=>e.stopPropagation());
+$('#mineFiltX').onclick=()=>setMineFilter(null);
 
 let loading=false;
 async function refreshClaims(){
@@ -826,7 +931,7 @@ async function refreshClaims(){
     const c=r[0], p=r[1], m=wantMines? r[2]:null;
     if(c.status==='fulfilled'){ lastClaims=c.value; claimLayer.clearLayers(); claimLayer.addData(lastClaims); saveOfflineData('claims',lastClaims); }
     if(p.status==='fulfilled'){ lastPlans=p.value; planLayer.clearLayers(); planLayer.addData(lastPlans); saveOfflineData('plans',lastPlans); }
-    if(m && m.status==='fulfilled'){ mineLayer.clearLayers(); mineLayer.addData(m.value); saveOfflineData('mines',m.value); }
+    if(m && m.status==='fulfilled'){ showMines(m.value); saveOfflineData('mines',m.value); }
     // A failed claims/plans request must never read as "no claims here" — say so loudly.
     const failed=[c.status==='rejected'&&'claims', p.status==='rejected'&&'plans of operations'].filter(Boolean);
     if(failed.length){
@@ -842,7 +947,7 @@ async function refreshClaims(){
     setBlmWarn('⚠ Could not reach BLM — showing saved claims where available. Tap ⟳ Claims to retry.');
     const oc=await loadOfflineData('claims'); if(oc){ claimLayer.clearLayers(); claimLayer.addData(oc); lastClaims=oc; }
     const op=await loadOfflineData('plans'); if(op){ planLayer.clearLayers(); planLayer.addData(op); lastPlans=op; }
-    if(wantMines){ const om=await loadOfflineData('mines'); if(om){ mineLayer.clearLayers(); mineLayer.addData(om); } }
+    if(wantMines){ const om=await loadOfflineData('mines'); if(om) showMines(om); }
   }finally{ loading=false; $('#btnReload').textContent='⟳ Claims'; }
 }
 $('#btnReload').onclick=refreshClaims;
@@ -893,8 +998,9 @@ $('#lyrMines').onchange =e=>{
   if(e.target.checked){
     mineLayer.addTo(map);
     if(navigator.onLine) refreshClaims();
-    else loadOfflineData('mines').then(om=>{ if(om){ mineLayer.clearLayers(); mineLayer.addData(om); } });
+    else loadOfflineData('mines').then(om=>{ if(om) showMines(om); });
   } else { map.removeLayer(mineLayer); }
+  applyMineFilter();   // the filter chip only shows while the mine dots are on the map
 };
 $('#lyrSMA').onchange   =e=>{
   if(e.target.checked){ smaLayer.addTo(map); smaLayer.bringToFront();
@@ -1271,7 +1377,7 @@ const searchWrap=$('#searchWrap'), searchInput=$('#searchInput'), searchResultsE
 const searchResultLayer=L.layerGroup().addTo(map);
 const searchIcon=L.divIcon({className:'',iconSize:[30,30],iconAnchor:[15,28],
   html:'<div style="font-size:26px;line-height:1;filter:drop-shadow(0 1px 2px rgba(0,0,0,.7))">📌</div>'});
-const SRES_EMOJI={ road:'🛣️', place:'🏘️', poi:'⭐', peak:'⛰️', trail:'🥾', track:'🚙', mine:'⛏️', claim:'🟧', op:'🟥', coord:'🧭', hint:'🧭' };
+const SRES_EMOJI={ road:'🛣️', place:'🏘️', poi:'⭐', peak:'⛰️', trail:'🥾', track:'🚙', mine:'⛏️', claim:'🟧', op:'🟥', coord:'🧭', hint:'🧭', mfilter:'🔦' };
 
 // The search is a top overlay opened from the 🔍 button in the right-hand stack, so it never
 // fights the status banner for space. Opening focuses the field; the ← / clear / map-tap close it.
@@ -1410,6 +1516,38 @@ function searchLocal(q){
   return out;
 }
 
+// Mineral filter — when the query names a commodity ("gold", "rare earth", "AU") or a mineral
+// we can map to one ("beryl", "galena"), offer a row that greys out mine sites without it.
+// Names match at word starts, so "tin" finds Tin but not Platinum, and "beryl" finds Beryllium.
+function mineFilterFor(q){
+  const ql=q.trim().toLowerCase().replace(/\s+(mines?|sites?|deposits?|prospects?|occurrences?)$/,'');
+  if(ql.length<2) return null;
+  const codes=new Set(), aliases=[];
+  const up=ql.toUpperCase().replace(/\s+/g,'_');
+  if(COMMODITY[up]) codes.add(up);                                   // typed a code: AU, REE, GEM_E
+  if(ql.length>=3){
+    const rx=new RegExp('(^|[^a-z])'+rxEscape(ql));
+    for(const [c,n] of Object.entries(COMMODITY)) if(rx.test(n.toLowerCase())) codes.add(c);
+    for(const [m,cs] of Object.entries(MINERAL_ALIAS)) if(rx.test(m)){ aliases.push(m); cs.forEach(c=>codes.add(c)); }
+  }
+  if(!codes.size) return null;
+  // A parent already covers its subtypes (GEM covers GEM_SP), so drop those to keep the label short.
+  for(const c of [...codes]) if(codeChain(c).slice(1).some(x=>codes.has(x))) codes.delete(c);
+  return { label:[...new Set([...codes].map(commodityName))].join(' · '), codes:[...codes], aliases };
+}
+function mineFilterResult(f){
+  let sub;
+  if(!map.hasLayer(mineLayer)) sub='Turns on the mine-sites layer';
+  else {
+    const prev=mineFilter; mineFilter={ ...f, set:new Set(f.codes) };   // count against the candidate filter
+    const {n,total}=mineCounts(); mineFilter=prev;
+    sub= total? `${n} of ${total} sites in view` : 'No mine sites loaded here yet — zoom in';
+  }
+  // Say how a mineral was matched when it isn't a commodity name itself ("beryl → Beryllium · Emerald").
+  if(f.aliases.length) sub+=` · ${f.aliases.slice(0,2).join(', ')} → ${f.label}`;
+  return { kind:'mfilter', label:'Highlight mines with '+f.label, sub, filter:f };
+}
+
 // OSM Nominatim — roads, places, and POIs. Viewbox biases (not bounds-limits) to the view.
 function nomKind(o){
   const cat=String(o.category||o.class||'').toLowerCase(), type=String(o.type||'').toLowerCase();
@@ -1485,6 +1623,8 @@ function runSearch(q){
   const named=isNameQuery(q), online=navigator.onLine&&named;
   setBusy(online);
   let acc=searchLocal(q);
+  const mf=named && mineFilterFor(q);
+  if(mf) acc.unshift(mineFilterResult(mf));       // "Highlight mines with …" leads, so Enter applies it
   renderResults(acc, named? null : COORD_HINT);   // local hits show immediately
   if(!online) return;
   let pending=2;
@@ -1521,6 +1661,7 @@ $('#searchClear').onclick=clearSearch;
 function selectResult(r){
   if(!r) return;
   searchWrap.classList.remove('open','show'); searchInput.blur();  // close the overlay so the result is visible on the map
+  if(r.kind==='mfilter'){ setMineFilter(r.filter); return; }      // filter the dots in place; the view stays put
   searchResultLayer.clearLayers();
   if(r.geometry && r.geometry.length>1){
     const line=L.polyline(r.geometry,{color:'#c8b88a',weight:5,opacity:.9}).addTo(searchResultLayer);
@@ -1653,7 +1794,7 @@ initLayerSort();
   if(!navigator.onLine){
     const oc=await loadOfflineData('claims'); if(oc){ claimLayer.addData(oc); lastClaims=oc; }
     const op=await loadOfflineData('plans');  if(op){ planLayer.addData(op);  lastPlans=op; }
-    if(map.hasLayer(mineLayer)){ const om=await loadOfflineData('mines'); if(om) mineLayer.addData(om); }
+    if(map.hasLayer(mineLayer)){ const om=await loadOfflineData('mines'); if(om) showMines(om); }
     setStatus('','Offline','Using saved maps & claims');
   }
   // Fill the closed-areas overlay for the opening view (online fetch, or cached when offline).
