@@ -115,6 +115,11 @@
   .legend{display:flex;flex-direction:column;gap:4px;margin-top:8px}
   .legend .li{display:flex;align-items:center;gap:10px;font-size:13px}
   .sw{width:16px;height:16px;border-radius:4px;flex:none;border:1px solid rgba(255,255,255,.25)}
+  /* Line swatch (geology faults/dikes/folds): a stripe of --c across a pale map-colored chip, so
+     a black fault line still reads against the dark sheet. */
+  .sw.ln{background:linear-gradient(transparent 39%,var(--c) 39%,var(--c) 61%,transparent 61%),#efe4cf}
+  .geo-line{display:flex;gap:8px;align-items:flex-start;margin:2px 0 6px}
+  .geo-line .sw{margin-top:2px}
   #layerList .li{display:block;background:var(--surface2);border-radius:10px;border:1px solid var(--line);transition:opacity .15s}
   #layerList .li.is-dragging{opacity:.3}
   .drag-ph{border-radius:10px;border:2px dashed var(--amber);background:transparent}
@@ -247,7 +252,7 @@
         <div class="opacity-row"><input type="range" class="lyr-opacity" data-lyr="lyrClosed" min="0" max="1" step="0.05" value="1"> <span class="opval">100%</span></div>
       </div>
       <div class="li" data-lyr="lyrGeo">
-        <div class="li-row"><span class="drag-handle" title="Drag to reorder">⠿</span><label><input type="checkbox" id="lyrGeo"> <span class="sw" style="background:linear-gradient(45deg,#7e6,#69c)"></span> Geology — rock units (Macrostrat)</label></div>
+        <div class="li-row"><span class="drag-handle" title="Drag to reorder">⠿</span><label><input type="checkbox" id="lyrGeo"> <span class="sw" style="background:linear-gradient(45deg,#7e6,#69c)"></span> Geology — rock units &amp; faults (Macrostrat)</label></div>
         <div class="opacity-row dim"><input type="range" class="lyr-opacity" data-lyr="lyrGeo" min="0" max="1" step="0.05" value="0.5"> <span class="opval">50%</span></div>
       </div>
       <div class="li" data-lyr="lyrSgmc">
@@ -296,6 +301,18 @@
       <div class="li" style="margin-bottom:6px"><span class="sw" style="background:#c4b5fd"></span> Lavender fill = no collecting</div>
       <p style="margin:0">The lavender shading marks federal land where collecting rocks, minerals, or fossils is prohibited or the ground is withdrawn from mineral entry: <b>National Parks, National Monuments, National Wildlife Refuges, and designated Wilderness / Wilderness Study Areas</b> (plus all Park Service &amp; Fish-&amp;-Wildlife land). Source: USGS PAD-US.</p>
       <p style="margin-top:8px;border-left:3px solid var(--amber);padding-left:10px"><b style="color:var(--amber)">No lavender ≠ open to collect.</b> This shows the big federal closures only. Unshaded ground can still be off-limits — state or local rules, a special withdrawal, an active claim, or private land. The safe read is "lavender = definitely closed," never "unshaded = allowed." Confirm local rules before you dig.</p>
+    </div>
+
+    <div id="geoKey" style="display:none;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:10px">
+      <div class="meta" style="margin-bottom:6px">Geology lines (Macrostrat)</div>
+      <div class="legend">
+        <div class="li"><span class="sw ln" style="--c:#000000"></span> Fault or shear zone (normal, thrust, strike-slip)</div>
+        <div class="li"><span class="sw ln" style="--c:#f04030"></span> Dike or vein: rock or minerals that filled a crack</div>
+        <div class="li"><span class="sw ln" style="--c:#f012be"></span> Fold axis: anticline, syncline, monocline</div>
+        <div class="li"><span class="sw ln" style="--c:#ffe600"></span> Scarp: a steep step in the ground</div>
+      </div>
+      <p style="margin-top:8px">The colored fills are rock units. The layer is see-through, so on the map black looks dark gray, red looks orange, and magenta looks violet. <b style="color:var(--tan)">Tap a line</b> to name it: the Geology part of the popup lists the fault, dike or fold you tapped, with how precisely it's located. A few areas show rarer lines too (marker beds, joints, moraines), and tapping names those as well.</p>
+      <p style="margin-top:8px">Faults, shear zones and veins are where mineral-bearing fluids once moved, so they're worth a closer look. The lines come from published geologic maps (often 1:100,000 scale), so expect a mapped line to be off by tens to hundreds of meters on the ground, more where it's marked "approximately located" or "concealed."</p>
     </div>
 
     <p style="margin-top:14px">Claims load for the area on screen when you're zoomed in past ~town level. Pan, then tap <b>⟳ Claims</b> to refresh. Source: BLM Mineral &amp; Land Records System (MLRS) — the same official data The Diggings uses. Squares cover the claim's PLSS area and may be larger than the actual claim. A <b>dashed</b> square marks a claim whose BLM-mapped boundary is low-confidence (approximate edges) — the claim itself is just as real.</p>
@@ -772,6 +789,191 @@ async function fetchGeology(latlng){
   const d=j && j.success && j.success.data;
   return (d && d.length) ? d[0] : null;
 }
+
+// ---- Geology lines (faults, dikes, folds…) under a tap ----
+// The Macrostrat raster draws these lines but Macrostrat has no point query for them, so we read
+// the vector tile the raster is drawn from (carto/{z}/{x}/{y}.mvt, served with open CORS) and
+// pick the lines within a finger's width of the tap. We use the raster's own tile zoom (Leaflet
+// rounds the map zoom, then caps it at the layer's maxNativeZoom of 17), so the lines tested are
+// the ones drawn on screen.
+const GEO_MVT = 'https://tiles.macrostrat.org/carto/{z}/{x}/{y}.mvt';
+const LINE_MIN_ZOOM = 10;   // farther out a tile runs 0.5–1.3 MB: too heavy to pull for one tap
+const LINE_TOL_PX = 12;     // tap radius, in screen px
+// Contacts, map edges and shorelines are in the data, but the raster doesn't draw them (they're
+// only the edges of the colored fills). Naming one would point at a line the user can't see.
+const LINE_HIDDEN = /contact|boundary|shoreline|limit of|section|scratch/i;
+// Swatch colors match what the raster draws (sampled from Macrostrat's own tiles), so the popup
+// and the legend agree with the map.
+const LINE_COLORS = { fault:'#000000', dike:'#f04030', fold:'#f012be', scarp:'#ffe600', other:'#8a8a8a' };
+function lineCat(t){
+  if(/fault|shear/.test(t)) return 'fault';
+  if(/dike|dyke|vein|sill/.test(t)) return 'dike';
+  if(/cline|fold|antiform|synform/.test(t)) return 'fold';
+  if(/scarp/.test(t)) return 'scarp';
+  return 'other';
+}
+// One-line plain-English gloss, most specific first (matched against the line type).
+const LINE_GLOSS = [
+  [/shear zone/,  'a band of rock smeared out by deep, slow fault movement'],
+  [/normal fault/,'a fault where one side dropped as the crust pulled apart'],
+  [/thrust/,      'a low-angle fault where older rock was shoved over younger rock'],
+  [/reverse/,     'a fault where one side was pushed up over the other'],
+  [/strike-slip/, 'a fault where the two sides slid sideways past each other'],
+  [/fault/,       'a break in the rock where the two sides have moved'],
+  [/dike|dyke/,   'a sheet of igneous rock that filled a crack in older rock'],
+  [/vein/,        'a crack filled with minerals left by hot fluids (often quartz)'],
+  [/anticline|antiform/, 'fold axis: rock layers arch upward along this line'],
+  [/syncline|synform/,   'fold axis: rock layers sag downward along this line'],
+  [/monocline/,   'fold axis: rock layers bend down in a single step'],
+  [/fold/,        'fold axis: the line rock layers bend around'],
+  [/scarp/,       'a steep step in the ground, often a fault break at the surface'],
+  [/joint/,       'a crack in the rock with no movement along it'],
+  [/moraine/,     'a ridge of rock debris left by a glacier'],
+  [/esker/,       'a winding gravel ridge left by a stream under a glacier'],
+  [/lineament/,   'a straight line seen from above, often a fault or fracture'],
+  [/bed/,         'a distinctive rock layer traced across the map'],
+];
+
+// Minimal Mapbox Vector Tile (protobuf) reader: just enough to pull one layer's line features and
+// their properties, in raw tile coordinates (0..extent, y down). Saves loading a library.
+function mvtLayer(buf, want){
+  const td=new TextDecoder(), dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+  let p=0;
+  const vint=()=>{ let v=0,s=1,b; do{ b=buf[p++]; v+=(b&0x7f)*s; s*=128; }while(b&0x80); return v; };
+  const skip=w=>{ if(w===0) vint(); else if(w===1) p+=8; else if(w===2){ const n=vint(); p+=n; } else if(w===5) p+=4; else throw new Error('Bad vector tile'); };
+  const str=()=>{ const n=vint(), s=td.decode(buf.subarray(p,p+n)); p+=n; return s; };
+  const zz=n=> n%2 ? -(n+1)/2 : n/2;            // zigzag decode (arithmetic: safe past 31 bits)
+  const packed=()=>{ const end=vint()+p, a=[]; while(p<end) a.push(vint()); return a; };
+  while(p<buf.length){
+    const tag=vint();
+    if(tag!==26){ skip(tag&7); continue; }      // 26 = field 3 (layer), length-delimited
+    const end=vint()+p;
+    let name='', extent=4096; const keys=[], vals=[], spans=[];
+    while(p<end){
+      const t=vint(), f=t>>3;
+      if(f===1) name=str();
+      else if(f===2){ const n=vint(); spans.push(p,p+n); p+=n; }   // feature: decoded below, only if wanted
+      else if(f===3) keys.push(str());
+      else if(f===4){
+        const ve=vint()+p; let v=null;
+        while(p<ve){
+          const vt=vint();
+          switch(vt>>3){
+            case 1: v=str(); break;
+            case 2: v=dv.getFloat32(p,true); p+=4; break;
+            case 3: v=dv.getFloat64(p,true); p+=8; break;
+            case 4: case 5: v=vint(); break;
+            case 6: v=zz(vint()); break;
+            case 7: v=!!vint(); break;
+            default: skip(vt&7);
+          }
+        }
+        vals.push(v);
+      }
+      else if(f===5) extent=vint();
+      else skip(t&7);
+    }
+    if(name!==want) continue;
+    const feats=[];
+    for(let i=0;i<spans.length;i+=2){
+      p=spans[i]; const fe=spans[i+1]; let tags=[], geom=[], type=0;
+      while(p<fe){ const t=vint(), f=t>>3; if(f===2) tags=packed(); else if(f===3) type=vint(); else if(f===4) geom=packed(); else skip(t&7); }
+      if(type!==2) continue;                    // LINESTRING features only
+      const props={};
+      for(let j=0;j+1<tags.length;j+=2) props[keys[tags[j]]]=vals[tags[j+1]];
+      const parts=[]; let x=0,y=0,cur=null;
+      for(let j=0;j<geom.length;){
+        const c=geom[j++], id=c&7, n=c>>3;
+        if(id===1||id===2){
+          for(let k=0;k<n;k++){ x+=zz(geom[j++]); y+=zz(geom[j++]); if(id===1) parts.push(cur=[x,y]); else if(cur) cur.push(x,y); }
+        } else if(id!==7) break;
+      }
+      feats.push({props,parts});
+    }
+    return {extent,feats};
+  }
+  return null;                                  // empty tile (Macrostrat sends 0 bytes) or no such layer
+}
+
+// Decoded line tiles by URL, so a re-tap nearby reuses the download. Failed loads are dropped so a
+// later tap retries.
+const lineTiles=new Map();
+function lineTile(z,x,y){
+  const url=GEO_MVT.replace('{z}',z).replace('{x}',x).replace('{y}',y);
+  let p=lineTiles.get(url);
+  if(!p){
+    p=fetch(url).then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.arrayBuffer(); })
+                .then(b=>mvtLayer(new Uint8Array(b),'lines'));
+    p.catch(()=>{ if(lineTiles.get(url)===p) lineTiles.delete(url); });
+    lineTiles.set(url,p);
+    if(lineTiles.size>24) lineTiles.delete(lineTiles.keys().next().value);   // cap memory
+  }
+  return p;
+}
+function segDist2(px,py,ax,ay,bx,by){
+  const dx=bx-ax, dy=by-ay, L=dx*dx+dy*dy;
+  let t=L? ((px-ax)*dx+(py-ay)*dy)/L : 0; t=t<0?0:t>1?1:t;
+  const ex=ax+t*dx-px, ey=ay+t*dy-py; return ex*ex+ey*ey;
+}
+// Drawn geology lines within LINE_TOL_PX of a tap, nearest first (at most 3 distinct ones).
+// Resolves null when zoomed out too far to check.
+async function linesNear(latlng){
+  const zoom=map.getZoom();
+  if(zoom<LINE_MIN_ZOOM) return null;
+  const tz=Math.min(Math.round(zoom),17), n=Math.pow(2,tz);
+  const pt=map.project(latlng,tz);                       // global px at the tile zoom (256px tiles)
+  const tx=Math.floor(pt.x/256), ty=Math.floor(pt.y/256);
+  const tol=LINE_TOL_PX/Math.pow(2,zoom-tz);             // tap radius in tile-zoom px
+  // The tapped tile, plus a neighbor when the tap circle crosses its edge: a line just over the
+  // edge isn't always in this tile's buffer.
+  const jobs=[];
+  for(let dx=-1;dx<=1;dx++) for(let dy=-1;dy<=1;dy++){
+    const x0=(tx+dx)*256, y0=(ty+dy)*256, y=ty+dy;
+    if(y<0 || y>=n) continue;
+    if(pt.x+tol<x0 || pt.x-tol>x0+256 || pt.y+tol<y0 || pt.y-tol>y0+256) continue;
+    jobs.push(lineTile(tz,((tx+dx)%n+n)%n,y).then(t=>({t,x0,y0})));
+  }
+  const hits=[];
+  for(const {t,x0,y0} of await Promise.all(jobs)){
+    if(!t) continue;
+    const k=t.extent/256, cx=(pt.x-x0)*k, cy=(pt.y-y0)*k, r2=(tol*k)*(tol*k);
+    for(const f of t.feats){
+      const type=f.props.type;
+      if(!type || LINE_HIDDEN.test(type)) continue;
+      let best=Infinity;
+      for(const ln of f.parts)
+        for(let i=0;i+3<ln.length;i+=2){ const d=segDist2(cx,cy,ln[i],ln[i+1],ln[i+2],ln[i+3]); if(d<best) best=d; }
+      if(best<=r2) hits.push({props:f.props, d:best/(k*k)});
+    }
+  }
+  hits.sort((a,b)=>a.d-b.d);
+  // One entry per distinct line: a fault split across tiles or segments arrives as several features,
+  // and a named fault changes from "certain" to "approximately located" along its length. A named
+  // line is listed once (with the nearest segment's note); unnamed ones are told apart by their note.
+  const seen=new Set(), out=[];
+  for(const h of hits){
+    const key=h.props.type+'|'+(h.props.name || '~'+(h.props.descrip||''));
+    if(seen.has(key)) continue;
+    seen.add(key); out.push(h.props);
+    if(out.length===3) break;
+  }
+  return out;
+}
+function linesHtml(ls){
+  if(ls===null) return '<span class="pininfo">Zoom in to identify fault &amp; dike lines</span><br>';
+  if(!ls.length) return '';
+  return ls.map(l=>{
+    const t=String(l.type).toLowerCase(), name=l.name? String(l.name) : '';
+    const label=t.charAt(0).toUpperCase()+t.slice(1);
+    const loc={certain:'location certain', concealed:'concealed under younger deposits'}[String(l.descrip||'').toLowerCase()] || l.descrip || '';
+    const sub=[name? label : '', loc].filter(Boolean).join(' · ');
+    const gk=/shear zone/i.test(t+' '+name)? 'shear zone' : t;     // shear zones are often typed plain "fault"
+    const gloss=(LINE_GLOSS.find(([re])=>re.test(gk))||[])[1];
+    return `<div class="geo-line"><span class="sw ln" style="--c:${LINE_COLORS[lineCat(t)]}"></span><div><b>${esc(name||label)}</b>`+
+      (sub? `<br><span class="pininfo">${esc(sub)}</span>` : '')+
+      (gloss? `<br><span class="pininfo">${esc(gloss)}</span>` : '')+'</div></div>';
+  }).join('') + '<div class="pininfo" style="margin:6px 0 2px">Rock unit here:</div>';
+}
 function ownerHtml(res){
   if(!res || (!res.owner && !(res.designations||[]).length))
     return '<b>Land owner</b><br><span style="color:#c8b88a">Private / unknown</span>'+
@@ -810,14 +1012,15 @@ function ownerHtml(res){
     : '';
   return banner + head + overlays;
 }
+// Rock-unit body of the popup's Geology section (identifyAt adds the heading and any tapped lines).
 function geoHtml(g){
-  if(!g) return '<b>Geology</b><br><span class="pininfo">No mapped unit here</span>';
+  if(!g) return '<span class="pininfo">No mapped unit here</span>';
   const name=g.name||g.strat_name||'Unnamed unit';
   const age=g.best_int_name||g.b_int_name||'';
   const range=(g.b_age!=null&&g.t_age!=null)? ` · ${g.b_age}–${g.t_age} Ma` : '';
   const lith=g.lith? `<br><span class="pininfo">${esc(String(g.lith).replace(/[{}]/g,''))}</span>` : '';
   const desc=g.descrip? `<br>${esc(g.descrip)}` : '';
-  return `<b>Geology</b><br><b style="color:var(--tan)">${esc(name)}</b>`+
+  return `<b style="color:var(--tan)">${esc(name)}</b>`+
     (age? ` <span class="pininfo">${esc(age)}${range}</span>` : '')+ lith + desc;
 }
 
@@ -855,13 +1058,19 @@ async function identifyAt(latlng){
   // Fill each section the moment its request returns — geology (~0.2s) shows well before
   // the slower BLM owner lookup (~0.9s), so the popup never waits on the slowest source.
   let ownerPart='<b>Land owner</b><br><span class="pininfo">Looking up…</span>';
-  let geoPart  ='<b>Geology</b><br><span class="pininfo">Looking up…</span>';
-  const render=()=>{ if(seq===identifySeq) popup.setContent('<div class="id-scroll">'+ownerPart+'<hr style="border:none;border-top:1px solid var(--line);margin:8px 0">'+geoPart+'</div>'); };
+  let geoPart  ='<span class="pininfo">Looking up…</span>';
+  let linePart ='';   // faults/dikes/folds under the tap, listed above the rock unit
+  const render=()=>{ if(seq===identifySeq) popup.setContent('<div class="id-scroll">'+ownerPart+'<hr style="border:none;border-top:1px solid var(--line);margin:8px 0">'+'<div><b>Geology</b></div>'+linePart+geoPart+'</div>'); };
   render();
   entry.owner.then(res=>{ ownerPart=ownerHtml(res); },
                    ()=>{ ownerPart='<b>Land owner</b><br><span class="pininfo">Lookup failed — tap again</span>'; }).then(render);
   entry.geo.then(g=>{ geoPart=geoHtml(g); },
-                 ()=>{ geoPart='<b>Geology</b><br><span class="pininfo">Lookup failed — tap again</span>'; }).then(render);
+                 ()=>{ geoPart='<span class="pininfo">Lookup failed — tap again</span>'; }).then(render);
+  // Lines only when the Macrostrat layer is showing: the tap radius is about what's drawn, and
+  // with the layer off there's no line on screen to have tapped.
+  if(map.hasLayer(geoLayer))
+    linesNear(latlng).then(ls=>{ linePart=linesHtml(ls); },
+                           ()=>{ linePart='<span class="pininfo">Couldn\'t check for fault &amp; dike lines — tap again</span><br>'; }).then(render);
 }
 
 let lastClaims=null, lastPlans=null;
@@ -987,9 +1196,10 @@ $('#lyrPlans').onchange =e=> e.target.checked? planLayer.addTo(map):map.removeLa
 $('#lyrGeo').onchange   =e=>{
   if(e.target.checked){ $('#lyrSgmc').checked=false; map.removeLayer(sgmcLayer); geoLayer.addTo(map); }
   else map.removeLayer(geoLayer);
+  $('#geoKey').style.display = e.target.checked? 'block':'none';
 };
 $('#lyrSgmc').onchange  =e=>{
-  if(e.target.checked){ $('#lyrGeo').checked=false; map.removeLayer(geoLayer); sgmcLayer.addTo(map); }
+  if(e.target.checked){ $('#lyrGeo').checked=false; map.removeLayer(geoLayer); sgmcLayer.addTo(map); $('#geoKey').style.display='none'; }
   else map.removeLayer(sgmcLayer);
 };
 $('#lyrPins').onchange  =e=> e.target.checked? pinGroup.addTo(map):map.removeLayer(pinGroup);

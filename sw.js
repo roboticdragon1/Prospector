@@ -75,7 +75,10 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Map tiles: cache-first (this is the offline magic).
-  if (isTileRequest(url)) {
+  // Not Macrostrat vector tiles (.mvt): the app reads those with fetch() to name the fault or dike
+  // under a tap, and the no-cors refetch below would hand it an opaque, unreadable response. They're
+  // only used online, so they fall through to a plain network fetch.
+  if (isTileRequest(url) && !url.pathname.endsWith('.mvt')) {
     event.respondWith((async () => {
       const cache = await caches.open(TILE_CACHE);
       const hit = await cache.match(req);
